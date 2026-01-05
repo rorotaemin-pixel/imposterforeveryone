@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>لعبة المُنتحِل</title>
+
+<style>
+  body{
+    font-family: Arial, sans-serif;
+    background:#0f1220;
+    color:#fff;
+    display:flex;
+    justify-content:center;
+    align-items:center;
+    min-height:100vh;
+    margin:0;
+    padding:16px;
+  }
+  .card{
+    width:100%;
+    max-width:620px;
+    background:#181c35;
+    padding:20px;
+    border-radius:16px;
+    box-shadow:0 0 30px rgba(0,0,0,.4);
+  }
+  h1,h2{margin:0 0 10px}
+  p{margin:8px 0}
+  .small{opacity:.85;font-size:14px;line-height:1.6}
+  input,button,textarea{
+    width:100%;
+    padding:12px;
+    border-radius:10px;
+    border:none;
+    margin:8px 0;
+    font-size:16px;
+    box-sizing:border-box;
+  }
+  input,textarea{background:#22275a;color:white}
+  textarea{min-height:140px; resize:vertical}
+  button{
+    background:#5b7cfa;
+    color:#071024;
+    font-weight:bold;
+    cursor:pointer;
+  }
+  button.secondary{background:#333;color:white}
+  button.danger{background:#ff6d8a;color:#1b0010}
+  .status-ok{color:#6dff9e;font-weight:bold}
+  .status-bad{color:#ff6d8a;font-weight:bold}
+  .pill{
+    display:inline-block;
+    padding:6px 10px;
+    border-radius:999px;
+    background:rgba(255,255,255,.08);
+    font-size:13px;
+    opacity:.9;
+  }
+  .divider{height:1px;background:rgba(255,255,255,.12);margin:14px 0}
+  .row{display:flex;gap:10px}
+  .row > *{flex:1}
+  .note{
+    background:rgba(255,255,255,.06);
+    padding:10px 12px;
+    border-radius:12px;
+  }
+  code{background:rgba(255,255,255,.08);padding:2px 6px;border-radius:8px}
+</style>
+</head>
+
+<body>
+<div class="card" id="screen"></div>
+
+<script>
+/* =========================
+   حالة اللعبة
+   ========================= */
+const state = {
+  phase: "setup",        // setup | reveal | start | end
+  names: [],
+  pool: {},              // { category: [subjects...] }
+  category: "",
+  subject: "",
+  hint: "",
+  imposters: new Set(),  // indices
+  step: 0
+};
+
+const screen = document.getElementById("screen");
+
+/* =========================
+   Helpers
+   ========================= */
+function rand(max){ return Math.floor(Math.random()*max); }
+
+function escapeHtml(str){
+  return String(str)
+    .replaceAll("&","&amp;")
+    .replaceAll("<","&lt;")
+    .replaceAll(">","&gt;")
+    .replaceAll('"',"&quot;")
+    .replaceAll("'","&#039;");
+}
+
+function chooseUnique(n, k){
+  const s = new Set();
+  while(s.size < k){ s.add(rand(n)); }
+  return s;
+}
+
+function numImposters(players){
+  // واحد لكل 5 لاعبين، بحد أدنى 1
+  return Math.max(1, Math.floor(players / 5));
+}
+
+/**
+ * Parses lines like:
+ * موضوع | تصنيف
+ * موضوع - تصنيف
+ * موضوع : تصنيف
+ * موضوع , تصنيف
+ *
+ * Returns {pool, categoriesCount, subjectsCount, errors}
+ */
+function parseSubjects(text){
+  const pool = {};
+  let subjectsCount = 0;
+  const errors = [];
+
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+
+  for(let i=0;i<lines.length;i++){
+    const line = lines[i];
+
+    // split by common separators
+    let parts = line.split("|");
+    if(parts.length < 2) parts = line.split(" - ");
+    if(parts.length < 2) parts = line.split(":");
+    if(parts.length < 2) parts = line.split("،");
+    if(parts.length < 2) parts = line.split(",");
+
+    if(parts.length < 2){
+      errors.push(`السطر ${i+1}: لازم تكتب "موضوع | تصنيف"`);
+      continue;
+    }
+
+    const subject = parts[0].trim();
+    const category = parts.slice(1).join("|").trim(); // in case category contains separator
+
+    if(!subject || !category){
+      errors.push(`السطر ${i+1}: الموضوع أو التصنيف فاضي`);
+      continue;
+    }
+
+    if(!pool[category]) pool[category] = [];
+    pool[category].push(subject);
+    subjectsCount++;
+  }
+
+  const categoriesCount = Object.keys(pool).length;
+  return { pool, categoriesCount, subjectsCount, errors };
+}
+
+function pickRandomFromPool(pool){
+  const categories = Object.keys(pool);
+  const category = categories[rand(categories.length)];
+  const subjects = pool[category];
+  const subject = subjects[rand(subjects.length)];
+  return { category, subject };
+}
+
+/* =========================
+   Render
+   ========================= */
+function render(){
+  if(state.phase === "setup") screenSetup();
+  else if(state.phase === "reveal") screenReveal();
+  else if(state.phase === "start") screenStart();
+  else screenEnd();
+}
+
+/* =========================
+   Screens
+   ========================= */
+function screenSetup(){
+  screen.innerHTML = `
+    <h1>لعبة المُنتحِل 🎭</h1>
+    <p class="small">
+      1) أدخلوا أسماء اللاعبين (2 إلى 50).<br>
+      2) أدخلوا المواضيع يدويًا مع تصنيفها.<br>
+      3) اللعبة تختار عشوائيًا تصنيف + موضوع من اللي كتبتوه.
+    </p>
+
+    <div class="divider"></div>
+
+    <div class="note small">
+      <b>عدد المُنتحلين:</b> واحد لكل 5 لاعبين (5→1، 10→2، 15→3...).<br>
+      <b>التلميح:</b> سيكون <u>التصنيف</u> فقط (بدون كشف الموضوع).
+    </div>
+
+    <div class="divider"></div>
+
+    <span class="pill">أسماء اللاعبين</span>
+    ${Array.from({length:50}, (_,i)=>`
+      <input id="p${i}" placeholder="اسم اللاعب ${i+1}" autocomplete="off">
+    `).join("")}
+
+    <div class="divider"></div>
+
+    <span class="pill">المواضيع + التصنيف (اكتبوها أنتم)</span>
+    <p class="small">
+      كل سطر بهذا الشكل: <code>موضوع | تصنيف</code><br>
+      أمثلة:<br>
+      <code>فستان | شيء يمكن ارتداؤه</code><br>
+      <code>قهوة | مشروبات</code><br>
+      <code>قط | حيوانات</code>
+    </p>
+
+    <textarea id="topics" placeholder="اكتبوا هنا..."></textarea>
+
+    <button onclick="startGame()">ابدأ</button>
+    <p class="small">ملاحظة: كل لاعب له شاشتين: (١) سلّم الهاتف له، (٢) يظهر السر.</p>
+  `;
+}
+
+function screenReveal(){
+  const playerIndex = Math.floor(state.step/2);
+  const isHandoff = state.step % 2 === 0;
+  const name = state.names[playerIndex];
+  const totalSteps = state.names.length * 2;
+  const isImposter = state.imposters.has(playerIndex);
+
+  if(isHandoff){
+    screen.innerHTML = `
+      <span class="pill">الخطوة ${state.step+1} / ${totalSteps}</span>
+      <div class="divider"></div>
+      <h2>أعطِ الهاتف لـ</h2>
+      <h2>${escapeHtml(name)}</h2>
+      <p class="small">تأكد/ي إن ما حدا يشوف الشاشة.</p>
+      <div class="divider"></div>
+      <button onclick="nextStep()">التالي</button>
+    `;
+  } else {
+    if(isImposter){
+      screen.innerHTML = `
+        <span class="pill">سر اللاعب</span>
+        <div class="divider"></div>
+        <h2>${escapeHtml(name)}</h2>
+        <p class="status-bad">أنتَ/أنتِ مُنتحِل</p>
+        <p class="small">حاول/ي تكتشف الموضوع من النقاش. التلميح (التصنيف) يظهر بآخر شاشة.</p>
+        <div class="divider"></div>
+        <button onclick="nextStep()">التالي</button>
+      `;
+    } else {
+      screen.innerHTML = `
+        <span class="pill">سر اللاعب</span>
+        <div class="divider"></div>
+        <h2>${escapeHtml(name)}</h2>
+        <p class="status-ok">أنتَ/أنتِ لست مُنتحِلًا</p>
+        <p>الموضوع: <b>${escapeHtml(state.subject)}</b></p>
+        <div class="divider"></div>
+        <button onclick="nextStep()">التالي</button>
+      `;
+    }
+  }
+}
+
+function screenStart(){
+  const n = state.names.length;
+  const k = state.imposters.size;
+
+  screen.innerHTML = `
+    <h2>الآن ابدأوا اللعبة ✅</h2>
+    <p class="small">
+      ناقشوا واسألوا أسئلة لاكتشاف المُنتحل(ين).<br>
+      عدد اللاعبين: <b>${n}</b> — عدد المُنتحلين: <b>${k}</b>
+    </p>
+
+    <div class="divider"></div>
+
+    <p><b>التلميح (التصنيف):</b> ${escapeHtml(state.hint)}</p>
+    <p class="small">التلميح يساعد المُنتحل بدون ما يكشف الموضوع.</p>
+
+    <div class="divider"></div>
+
+    <div class="row">
+      <button onclick="newRoundSameData()">جولة جديدة (نفس الأسماء والمواضيع)</button>
+      <button class="secondary" onclick="resetAll()">إعادة ضبط كاملة</button>
+    </div>
+
+    <button class="danger" style="margin-top:10px" onclick="revealImposters()">كشف المُنتحل(ين)</button>
+  `;
+}
+
+function screenEnd(){
+  const imposterNames = Array.from(state.imposters).map(i => state.names[i]);
+
+  screen.innerHTML = `
+    <h2>المُنتحل(ون) هم:</h2>
+    <div class="divider"></div>
+    <p style="font-size:18px; line-height:1.9">
+      ${imposterNames.map(n => `• ${escapeHtml(n)}`).join("<br>")}
+    </p>
+
+    <div class="divider"></div>
+    <p class="small">التصنيف كان: <b>${escapeHtml(state.category)}</b></p>
+    <p class="small">الموضوع كان: <b>${escapeHtml(state.subject)}</b></p>
+
+    <div class="divider"></div>
+
+    <div class="row">
+      <button onclick="newRoundSameData()">جولة جديدة (نفس الأسماء والمواضيع)</button>
+      <button class="secondary" onclick="resetAll()">إعادة ضبط كاملة</button>
+    </div>
+  `;
+}
+
+/* =========================
+   Actions
+   ========================= */
+function startGame(){
+  // collect names
+  const names = [];
+  for(let i=0;i<50;i++){
+    const el = document.getElementById("p"+i);
+    const v = el ? el.value.trim() : "";
+    if(v) names.push(v);
+  }
+  if(names.length < 2){
+    alert("لازم تدخل/ي على الأقل اسمين (لاعبين).");
+    return;
+  }
+  if(names.length > 50){
+    alert("الحد الأقصى 50 لاعب.");
+    return;
+  }
+
+  // parse topics
+  const topicsEl = document.getElementById("topics");
+  const text = topicsEl ? topicsEl.value : "";
+  const parsed = parseSubjects(text);
+
+  if(parsed.errors.length){
+    alert("في أخطاء بالمواضيع:\n\n" + parsed.errors.slice(0,8).join("\n") + (parsed.errors.length>8 ? "\n..." : ""));
+    return;
+  }
+  if(parsed.subjectsCount < 2){
+    alert("اكتبوا على الأقل موضوعين مع تصنيفهم.");
+    return;
+  }
+  if(parsed.categoriesCount < 1){
+    alert("لازم يكون في تصنيف واحد على الأقل.");
+    return;
+  }
+
+  state.names = names;
+  state.pool = parsed.pool;
+
+  // pick random category + subject from players input
+  const pick = pickRandomFromPool(state.pool);
+  state.category = pick.category;
+  state.subject = pick.subject;
+  state.hint = pick.category; // hint is the category
+
+  // imposters
+  const k = numImposters(state.names.length);
+  state.imposters = chooseUnique(state.names.length, k);
+
+  state.step = 0;
+  state.phase = "reveal";
+  render();
+}
+
+function nextStep(){
+  state.step++;
+  if(state.step >= state.names.length * 2){
+    state.phase = "start";
+  }
+  render();
+}
+
+function newRoundSameData(){
+  // same names + same pool, just pick new random and new imposters
+  const pick = pickRandomFromPool(state.pool);
+  state.category = pick.category;
+  state.subject = pick.subject;
+  state.hint = pick.category;
+
+  const k = numImposters(state.names.length);
+  state.imposters = chooseUnique(state.names.length, k);
+
+  state.step = 0;
+  state.phase = "reveal";
+  render();
+}
+
+function revealImposters(){
+  state.phase = "end";
+  render();
+}
+
+function resetAll(){
+  state.phase = "setup";
+  state.names = [];
+  state.pool = {};
+  state.category = "";
+  state.subject = "";
+  state.hint = "";
+  state.imposters = new Set();
+  state.step = 0;
+  render();
+}
+
+render();
+</script>
+</body>
+</html>
